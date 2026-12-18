@@ -74,7 +74,7 @@
 - Windows 10 / 11 (x64)
 - Visual Studio 2022（C++ 桌面开发工具链，支持 C++20）
 - CMake 3.22+、Ninja
-- 相邻目录的 `CaesarUI` 源码（或通过 `-DCAESARUI_SOURCE_DIR=<path>` 指定路径）
+- 相邻目录的 [CaesarUI](https://github.com/Caesar-SDK/CaesarUI) 源码（或通过 `-DCAESARUI_SOURCE_DIR=<path>` 指定路径）
 
 ### 构建与测试
 在 Visual Studio x64 开发者命令行下执行：
