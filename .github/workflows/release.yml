@@ -22,7 +22,9 @@ jobs:
   release-windows-x64:
     name: Windows x64 Setup
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
 
     steps:
       - name: Checkout CaesarMusic
