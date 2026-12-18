@@ -604,8 +604,8 @@ struct App {
     Worker interludeWorker;
     std::future<std::pair<std::string,CommentPage>> fInterlude;
     std::future<std::vector<Track>> fRecs,fLikes;
-    struct WallpaperLoad { std::filesystem::path path;Bitmap bitmap;uint64_t request; };
-    HWND mainWindow=nullptr;Worker wallpaperWorker;std::future<WallpaperLoad> fWallpaper;Bitmap wallpaperImage;uint64_t wallpaperRevision=0,wallpaperRequest=0;
+    struct WallpaperLoad { std::filesystem::path path;Bitmap bitmap;Bitmap thumb;uint64_t request;bool activate=true; };
+    HWND mainWindow=nullptr;Worker wallpaperWorker;std::future<WallpaperLoad> fWallpaper;Bitmap wallpaperImage,wallpaperThumbImage;uint64_t wallpaperRevision=0,wallpaperThumbRevision=0,wallpaperRequest=0;bool wallpaperLoadActivates=false;
     std::array<float,3> accentNow{},secondaryNow{},backdropA{},backdropB{};bool initialColors=true;Clock::time_point lastColorTick=Clock::now();
     std::string paletteCover;
     AlbumPalette lastCoverPalette{};
@@ -676,7 +676,7 @@ struct App {
                 if(!hd.empty())if(auto b=file(hd,side);b.w)return b;
                 return file(original,side); // Other sources retain their natural resolution.
             };
-            pref.read();v.material=0;appearance.material=0;v.accentRgb=v.manualAccentRgb=appearance.color;v.followAlbumColors=appearance.followAlbumColors!=0;v.wallpaper=int(appearance.wallpaper);v.wallpaperCustomAvailable=!appearance.wallpaperPath.empty();if(v.wallpaper==4)chooseWallpaperImage(appearance.wallpaperPath);v.glassTransparency=int(appearance.transparency);v.glassRefraction=int(appearance.refraction);v.glassGloss=int(appearance.gloss);v.sidebarCollapsed=appearance.collapsed!=0;v.desktopLyrics=appearance.desktopLyrics!=0;v.desktopLyricLocked=appearance.desktopLyricLocked!=0;v.dark=true;v.glassDebug=false;v.closeToTray=appearance.closeToTray!=0;v.volume=pref.volume;v.shuffle=pref.shuffle;v.repeat=pref.repeat;
+            pref.read();v.material=0;appearance.material=0;v.accentRgb=v.manualAccentRgb=appearance.color;v.followAlbumColors=appearance.followAlbumColors!=0;v.wallpaper=int(appearance.wallpaper);v.wallpaperCustomAvailable=!appearance.wallpaperPath.empty();if(!appearance.wallpaperPath.empty())chooseWallpaperImage(appearance.wallpaperPath,v.wallpaper==4);v.glassTransparency=int(appearance.transparency);v.glassRefraction=int(appearance.refraction);v.glassGloss=int(appearance.gloss);v.sidebarCollapsed=appearance.collapsed!=0;v.desktopLyrics=appearance.desktopLyrics!=0;v.desktopLyricLocked=appearance.desktopLyricLocked!=0;v.dark=true;v.glassDebug=false;v.closeToTray=appearance.closeToTray!=0;v.volume=pref.volume;v.shuffle=pref.shuffle;v.repeat=pref.repeat;
             audio.setVolume(float(v.volume));queue=pref.savedTracks;
             if(pref.index>=0&&pref.index<int(queue.size())){v.queueIndex=pref.index;restorePending=true;resumePosition=pref.position;v.duration=queue[pref.index].duration;v.position=resumePosition;v.seekingEnabled=v.duration>0;}
             auto p=provider;fAccount=accountWorker.post([p]{return p->account();});refresh();
@@ -699,21 +699,24 @@ struct App {
         };
         v.playbackTexture=[this](const std::string& k,float physicalSize){return covers.playback(k,physicalSize);};
     }
-    void chooseWallpaperImage(std::filesystem::path path){
+    void chooseWallpaperImage(std::filesystem::path path,bool activate=true){
         if(path.empty())return;
         const auto wallpaperTicket=++wallpaperRequest;
-        fWallpaper=wallpaperWorker.post([path=std::move(path),wallpaperTicket]{
-            auto pixels=decode(wallpaper::readFile(path),1600,32u<<20,9200);
-            return WallpaperLoad{path,std::move(pixels),wallpaperTicket};
+        wallpaperLoadActivates=activate;
+        fWallpaper=wallpaperWorker.post([path=std::move(path),wallpaperTicket,activate]{
+            auto pixels=decode(wallpaper::readFile(path),activate?1600u:360u,32u<<20,9200);
+            auto thumb=pixels.w?fillCrop(pixels,176,99):Bitmap{};
+            return WallpaperLoad{path,activate?std::move(pixels):Bitmap{},std::move(thumb),wallpaperTicket,activate};
         },true);
     }
     void chooseWallpaper(int id) {
         id=std::clamp(id,0,4);
         if(id==4){
-            if(!appearance.wallpaperPath.empty())chooseWallpaperImage(appearance.wallpaperPath);
+            if(!appearance.wallpaperPath.empty())chooseWallpaperImage(appearance.wallpaperPath,true);
             return;
         }
-        ++wallpaperRequest;v.wallpaper=id;appearance.wallpaper=DWORD(id);wallpaperImage={};++wallpaperRevision;markAppearance();
+        if(wallpaperLoadActivates){++wallpaperRequest;wallpaperLoadActivates=false;}
+        v.wallpaper=id;appearance.wallpaper=DWORD(id);wallpaperImage={};++wallpaperRevision;markAppearance();
     }
     void colors(){
         const auto now=Clock::now();const float dt=demo?1.f/60.f:std::clamp(std::chrono::duration<float>(now-lastColorTick).count(),0.f,.08f);lastColorTick=now;
@@ -1135,7 +1138,7 @@ struct App {
             v.systemFonts=std::move(list);fontCatalogLoaded=true;v.fontsLoading=false;fontsChanged=true;
         },[&]{v.fontsLoading=false;});
         if(demo){v.audioEnergy=v.playing?.70f:0.f;sync();if(commentsOpen&&commentMid!=v.current.id)fetchComments();colors();return;}
-        receive(fWallpaper,[&](auto x){if(x.request!=wallpaperRequest)return;if(!x.bitmap.w){v.error="这张图片无法打开，请选一张较小的 PNG、JPEG 或 BMP。";if(v.wallpaper==4&&!wallpaperImage.w)v.wallpaper=0;return;}wallpaperImage=std::move(x.bitmap);v.wallpaper=4;v.wallpaperCustomAvailable=true;appearance.wallpaper=4;appearance.wallpaperPath=x.path.wstring();++wallpaperRevision;markAppearance();},[&]{v.error="背景图片读取失败。";});
+        receive(fWallpaper,[&](auto x){if(x.request!=wallpaperRequest)return;wallpaperLoadActivates=false;if(!x.thumb.w){if(x.activate){v.error="这张图片无法打开，请选一张较小的 PNG、JPEG 或 BMP。";if(v.wallpaper==4&&!wallpaperImage.w)v.wallpaper=0;}else if(!wallpaperThumbImage.w)v.wallpaperCustomAvailable=false;return;}wallpaperThumbImage=std::move(x.thumb);++wallpaperThumbRevision;v.wallpaperCustomAvailable=true;if(x.activate){wallpaperImage=std::move(x.bitmap);v.wallpaper=4;appearance.wallpaper=4;appearance.wallpaperPath=x.path.wstring();++wallpaperRevision;markAppearance();}},[&]{const bool wasActivate=wallpaperLoadActivates;wallpaperLoadActivates=false;if(wasActivate)v.error="背景图片读取失败。";});
         const auto fail=[&](const char* s){v.error=s;};
         receive(fCacheDirectory,[&](auto result){
             v.cacheBusy=false;
@@ -1888,7 +1891,7 @@ struct Gpu {
         auto& slot=thumbnails[size_t(id-1)];
         if(id==4&&revision!=thumbRevision){slot.Reset();thumbRevision=revision;}
         if(!slot){
-            if(id==4){if(custom.w)slot=uploadBitmap(fillCrop(custom,176,99));}
+            if(id==4){if(custom.w)slot=uploadBitmap(custom.w==176&&custom.h==99?custom:fillCrop(custom,176,99));}
             else slot=drawPreset(id,176,99);
         }
         return reinterpret_cast<ImTextureID>(slot.Get());
@@ -2258,6 +2261,9 @@ int selfTest(){
     Bitmap swatch{10,10,std::vector<uint8_t>(400,255)};for(int i=0;i<100;++i){swatch.rgba[4*i]=(i<70?225:32);swatch.rgba[4*i+1]=(i<70?54:181);swatch.rgba[4*i+2]=(i<70?43:219);}
     const auto p=albumPalette(swatch);if(!p.primary||!p.secondary||p.primary==p.secondary)return 54;
     const auto crop=fillCrop(swatch,4,8);if(crop.w!=4||crop.h!=8||crop.rgba.size()!=128)return 55;
+    check.wallpaperImage=swatch;check.wallpaperThumbImage=fillCrop(swatch,176,99);const auto thumbRevBefore=++check.wallpaperThumbRevision;
+    check.v.wallpaper=4;check.v.wallpaperCustomAvailable=true;check.chooseWallpaper(1);
+    if(check.v.wallpaper!=1||check.wallpaperImage.w!=0||check.wallpaperThumbImage.w!=176||check.wallpaperThumbRevision!=thumbRevBefore)return 56;
     check.act({"open-playlist","101"});check.sync();
     if(check.v.playlistState!=LoadState::Ready||check.v.selectedPlaylist.id!="101"||check.v.playlistTracks.size()!=4)return 81;
     check.act({"play","playlist",1});check.sync();
@@ -2420,8 +2426,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
         if(sample&&requestedWallpaper>=0)app.v.wallpaper=requestedWallpaper;
         if(sample&&requestedBackdrop>=0)app.v.backdropMode=requestedBackdrop;
         if(sample&&albumFixture)app.v.followAlbumColors=true;
-        if(sample&&!wallpaperFixture.empty()){app.wallpaperImage=decode(wallpaper::readFile(wallpaperFixture),1600,32u<<20,9200);if(app.wallpaperImage.w){app.v.wallpaper=4;app.v.wallpaperCustomAvailable=true;++app.wallpaperRevision;}}
-        app.v.wallpaperPreview=[&](int id){return gpu.wallpaperThumb(id,app.wallpaperImage,app.wallpaperRevision);};app.v.preview=openLogin&&!sample?"login":utf8(page);
+        if(sample&&!wallpaperFixture.empty()){app.wallpaperImage=decode(wallpaper::readFile(wallpaperFixture),1600,32u<<20,9200);if(app.wallpaperImage.w){app.wallpaperThumbImage=fillCrop(app.wallpaperImage,176,99);++app.wallpaperThumbRevision;app.v.wallpaper=4;app.v.wallpaperCustomAvailable=true;++app.wallpaperRevision;}}
+        app.v.wallpaperPreview=[&](int id){return gpu.wallpaperThumb(id,app.wallpaperThumbImage,app.wallpaperThumbRevision);};app.v.preview=openLogin&&!sample?"login":utf8(page);
         if(sample&&collapseFixture)app.v.sidebarCollapsed=true;
         std::unique_ptr<DesktopLyrics> desktop;if(!sample)desktop=std::make_unique<DesktopLyrics>(hwnd);
         if(sample&&light)app.v.dark=false; // Legacy offline visual fixtures only.
